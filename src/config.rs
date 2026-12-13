@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 /// Versione dell'avviso iniziale: se cambia il testo, lo si mostra di nuovo.
-pub const DISCLAIMER_VERSION: u64 = 5;
+pub const DISCLAIMER_VERSION: u64 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
@@ -47,11 +47,17 @@ pub struct Config {
     pub check_updates: bool,
     /// Scansione automatica: "off", "daily" o "weekly".
     pub auto_scan: String,
+    /// Problemi che l'utente ha deciso di ignorare (chiavi di `Finding::ignore_key`).
+    pub ignored: Vec<String>,
+    /// Email da ricontrollare nei leak a ogni scansione automatica.
+    pub watch_emails: Vec<String>,
+    /// Avvisa quando compare un dispositivo nuovo sulla rete (scansione automatica).
+    pub watch_devices: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { language: None, leakcheck_key: String::new(), disclaimer_accepted: 0, theme: Theme::System, check_updates: true, auto_scan: "off".into() }
+        Self { language: None, leakcheck_key: String::new(), disclaimer_accepted: 0, theme: Theme::System, check_updates: true, auto_scan: "off".into(), ignored: vec![], watch_emails: vec![], watch_devices: false }
     }
 }
 
@@ -75,7 +81,16 @@ fn path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("boxsentry").join("config.json"))
 }
 
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
+}
+
 impl Config {
+    /// Il problema è stato ignorato dall'utente?
+    pub fn is_ignored(&self, f: &crate::model::Finding) -> bool {
+        !self.ignored.is_empty() && self.ignored.contains(&f.ignore_key())
+    }
+
     pub fn load() -> Self {
         let Some(v) = path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
             return Self::default();
@@ -87,6 +102,9 @@ impl Config {
             theme: Theme::parse(v["theme"].as_str().unwrap_or("system")),
             check_updates: v["check_updates"].as_bool().unwrap_or(true),
             auto_scan: v["auto_scan"].as_str().unwrap_or("off").to_string(),
+            ignored: strings(&v["ignored"]),
+            watch_emails: strings(&v["watch_emails"]),
+            watch_devices: v["watch_devices"].as_bool().unwrap_or(false),
         }
     }
 
@@ -102,6 +120,9 @@ impl Config {
             "theme": self.theme.as_str(),
             "check_updates": self.check_updates,
             "auto_scan": self.auto_scan,
+            "ignored": self.ignored,
+            "watch_emails": self.watch_emails,
+            "watch_devices": self.watch_devices,
         });
         if std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap_or_default()).is_ok() {
             restrict_permissions(&p);

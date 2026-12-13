@@ -7,10 +7,51 @@ use crate::tr;
 use crate::util::powershell;
 
 pub fn scan() -> Vec<Finding> {
-    [version(), defender(), firewall(), bitlocker(), secure_boot(), uac(), rdp(), smb1(), updates()]
+    [version(), defender(), firewall(), bitlocker(), secure_boot(), uac(), rdp(), smb1(), updates(), advanced_protections()]
         .into_iter()
         .flatten()
         .collect()
+}
+
+/// Protezioni avanzate di Windows, lette dal registro (senza PowerShell).
+fn advanced_protections() -> Option<Finding> {
+    use crate::util::reg_u64;
+    let hvci = reg_u64(r"HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled");
+    let lsa = reg_u64(r"HKLM:\SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL");
+    let sac = reg_u64(r"HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy", "VerifiedAndReputablePolicyState");
+    let pua = reg_u64(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender", "PUAProtection").or(reg_u64(r"HKLM:\SOFTWARE\Microsoft\Windows Defender", "PUAProtection"));
+    let cfa = reg_u64(r"HKLM:\SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access", "EnableControlledFolderAccess");
+    Some(advanced_verdict(hvci, lsa, sac, pua, cfa))
+}
+
+/// Valutazione delle protezioni avanzate (valori del registro, `None` se assenti).
+pub(crate) fn advanced_verdict(hvci: Option<u64>, lsa: Option<u64>, sac: Option<u64>, pua: Option<u64>, cfa: Option<u64>) -> Finding {
+    let mut items: Vec<(String, String)> = Vec::new();
+    if hvci != Some(1) {
+        items.push((tr!("win.adv.hvci"), tr!("win.adv.hvci.a1")));
+    }
+    if !matches!(lsa, Some(1) | Some(2)) {
+        items.push((tr!("win.adv.lsa"), tr!("win.adv.lsa.a1")));
+    }
+    // Smart App Control: 1 = attivo, 2 = in valutazione; si può attivare solo su un'installazione pulita.
+    if sac == Some(0) {
+        items.push((tr!("win.adv.sac"), tr!("win.adv.sac.a1")));
+    }
+    if pua == Some(0) {
+        items.push((tr!("win.adv.pua"), tr!("win.adv.pua.a1")));
+    }
+    if cfa != Some(1) {
+        items.push((tr!("win.adv.cfa"), tr!("win.adv.cfa.a1")));
+    }
+    if items.is_empty() {
+        return f(Severity::Ok, tr!("win.adv.ok"));
+    }
+    let mut finding = f(Severity::Info, tr!(crate::i18n::plural("win.adv.title", items.len()), n = items.len()))
+        .detail(format!("{}\n\n{}", items.iter().map(|(d, _)| format!("• {d}")).collect::<Vec<_>>().join("\n"), tr!("win.adv.detail")));
+    for (_, a) in items {
+        finding = finding.advice(a);
+    }
+    finding
 }
 
 fn f(sev: Severity, title: String) -> Finding {

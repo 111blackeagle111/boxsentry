@@ -80,7 +80,9 @@ fn cli(args: &[String]) -> i32 {
         return 0;
     }
     let all: Vec<Finding> = checks::full_scan();
-    let mut refs: Vec<&Finding> = all.iter().collect();
+    // I problemi ignorati nell'app non contano nemmeno da terminale.
+    let config = config::Config::load();
+    let mut refs: Vec<&Finding> = all.iter().filter(|f| !config.is_ignored(f)).collect();
     refs.sort_by_key(|f| std::cmp::Reverse(f.severity));
     if let Some(pos) = args.iter().position(|a| a == "--report") {
         let path = args.get(pos + 1).filter(|p| !p.starts_with("--")).cloned().unwrap_or_else(report::file_name);

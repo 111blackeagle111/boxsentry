@@ -132,6 +132,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
+      # Firma digitale con SignPath Foundation (gratuita per i progetti open source).
+      # Si attiva da sola quando nel repository ci sono la variabile SIGNPATH_ORGANIZATION_ID
+      # e il segreto SIGNPATH_API_TOKEN (vedi SIGNING.md); senza, la build resta non firmata.
+      - name: Eseguibile da firmare
+        id: unsigned-exe
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: target/release/boxsentry.exe
+      - name: Firma dell'eseguibile (SignPath)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: boxsentry
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-exe
+      - name: Usa l'eseguibile firmato
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        shell: pwsh
+        run: Copy-Item signed-exe/boxsentry.exe target/release/boxsentry.exe -Force
       - name: Versione portabile (.zip)
         shell: pwsh
         run: |
@@ -149,6 +175,29 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc "/DAppVersion=$env:VERSION" installer\boxsentry.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Installer da firmare
+        id: unsigned-setup
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: dist/*-setup.exe
+      - name: Firma dell'installer (SignPath)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: boxsentry
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-setup
+      - name: Usa l'installer firmato
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        shell: pwsh
+        run: Copy-Item signed-setup/*-setup.exe dist/ -Force
       - run: Get-ChildItem dist
         shell: pwsh
       - uses: actions/upload-artifact@v4

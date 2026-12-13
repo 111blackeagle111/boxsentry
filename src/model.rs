@@ -90,6 +90,13 @@ impl Finding {
         Self { category, severity, title: title.into(), detail: String::new(), advice: Vec::new() }
     }
 
+    /// Chiave stabile per ricordare un problema ignorato: area + titolo senza i numeri (che
+    /// cambiano da una scansione all'altra, es. "3 programmi…" → "programmi…").
+    pub fn ignore_key(&self) -> String {
+        let t: String = self.title.chars().filter(|c| !c.is_ascii_digit()).collect();
+        format!("{}:{}", self.category.key(), t.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         self

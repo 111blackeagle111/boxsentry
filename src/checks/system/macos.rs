@@ -6,7 +6,7 @@ use crate::util::run;
 
 pub fn scan() -> Vec<Finding> {
     let mut out = updates();
-    out.extend([filevault(), firewall(), sip(), gatekeeper()].into_iter().flatten());
+    out.extend([filevault(), firewall(), sip(), gatekeeper(), xprotect()].into_iter().flatten());
     out
 }
 
@@ -58,6 +58,26 @@ fn firewall() -> Option<Finding> {
     } else {
         f(Severity::Warning, tr!("mac.firewall.title")).advice(tr!("mac.firewall.a1"))
     })
+}
+
+/// XProtect, l'antimalware integrato: Apple ne aggiorna le firme in automatico. Se sono ferme da
+/// molto tempo, gli aggiornamenti automatici dei dati di sicurezza sono spenti.
+fn xprotect() -> Option<Finding> {
+    let plist = ["/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist", "/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())?;
+    let version = run("defaults", &["read", plist.trim_end_matches(".plist"), "CFBundleShortVersionString"]).map(|s| s.trim().to_string()).unwrap_or_default();
+    let modified = std::fs::metadata(plist).and_then(|m| m.modified()).ok()?;
+    let days = std::time::SystemTime::now().duration_since(modified).map(|d| d.as_secs() / 86400).unwrap_or(0);
+    Some(xprotect_verdict(&version, days))
+}
+
+pub(crate) fn xprotect_verdict(version: &str, days: u64) -> Finding {
+    if days > 60 {
+        f(Severity::Warning, tr!("mac.xprotect.old", days = days)).detail(tr!("mac.xprotect.detail", version = version)).advice(tr!("mac.xprotect.a1"))
+    } else {
+        f(Severity::Ok, tr!("mac.xprotect.ok")).detail(tr!("mac.xprotect.version", version = version, days = days))
+    }
 }
 
 fn sip() -> Option<Finding> {

@@ -141,6 +141,25 @@ fn leakcheck_public(email: &str) -> Source {
     )
 }
 
+/// Nomi dei furti di dati in cui compare l'email (per la scansione automatica).
+/// `None` se nessun servizio ha risposto.
+pub fn breach_names(email: &str) -> Option<Vec<String>> {
+    let email = email.trim().to_lowercase();
+    let mut breaches = Vec::new();
+    let mut answered = false;
+    for src in [xposedornot(&email), leakcheck_public(&email)] {
+        match src {
+            Source::Found(b) => {
+                answered = true;
+                breaches.extend(b);
+            }
+            Source::NotFound => answered = true,
+            Source::Unavailable => {}
+        }
+    }
+    answered.then(|| merge(breaches).into_iter().map(|b| b.name).collect())
+}
+
 pub fn check_email(email: &str) -> Vec<Finding> {
     let email = email.trim().to_lowercase();
     if !valid_email(&email) {

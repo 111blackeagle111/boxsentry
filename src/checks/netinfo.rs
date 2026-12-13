@@ -483,6 +483,7 @@ pub fn collect(public_v4: Option<String>, router_wan: Option<String>) -> (NetInf
 
     let mut out = Vec::new();
     out.extend(dns_finding(&info.dns));
+    out.extend(dns_integrity());
     if info.cgnat == Some(true) {
         out.push(
             Finding::new(Category::Network, Severity::Info, tr!("netinfo.cgnat.title"))
@@ -492,6 +493,57 @@ pub fn collect(public_v4: Option<String>, router_wan: Option<String>) -> (NetInf
         );
     }
     (info, out)
+}
+
+/// Nomi con indirizzi fissi e noti: se il DNS in uso risponde altro, qualcuno (di solito un
+/// router compromesso) sta falsificando le risposte.
+const FIXED_NAMES: &[(&str, &[&str])] = &[
+    ("one.one.one.one", &["1.1.1.1", "1.0.0.1"]),
+    ("dns.google", &["8.8.8.8", "8.8.4.4"]),
+    ("dns.quad9.net", &["9.9.9.9", "149.112.112.112"]),
+];
+
+fn resolve_v4(name: &str) -> Option<Vec<String>> {
+    use std::net::ToSocketAddrs;
+    let addrs = (name, 0u16).to_socket_addrs().ok()?;
+    Some(addrs.filter(|a| a.is_ipv4()).map(|a| a.ip().to_string()).collect())
+}
+
+/// Valutazione: `answers` = risposte del DNS di sistema per FIXED_NAMES (None = nessuna
+/// risposta), `nx` = indirizzi restituiti per un nome inesistente.
+pub(crate) fn dns_integrity_verdict(answers: &[Option<Vec<String>>], nx: &[String]) -> Option<Finding> {
+    let checked: Vec<(&str, &Vec<String>)> = FIXED_NAMES.iter().zip(answers).filter_map(|((n, _), a)| a.as_ref().filter(|a| !a.is_empty()).map(|a| (*n, a))).collect();
+    let wrong: Vec<String> = FIXED_NAMES
+        .iter()
+        .zip(answers)
+        .filter_map(|((n, exp), a)| a.as_ref().filter(|a| !a.is_empty() && !a.iter().any(|ip| exp.contains(&ip.as_str()))).map(|a| format!("{n} → {}", a.join(", "))))
+        .collect();
+    if !wrong.is_empty() && wrong.len() * 2 >= checked.len() {
+        return Some(
+            Finding::new(Category::Network, Severity::Critical, tr!("netinfo.hijack.title"))
+                .detail(format!("{}\n\n{}", wrong.iter().map(|w| format!("• {w}")).collect::<Vec<_>>().join("\n"), tr!("netinfo.hijack.detail")))
+                .advice(tr!("netinfo.hijack.a1"))
+                .advice(tr!("netinfo.hijack.a2"))
+                .advice(tr!("netinfo.hijack.a3")),
+        );
+    }
+    if !nx.is_empty() {
+        return Some(
+            Finding::new(Category::Network, Severity::Info, tr!("netinfo.nx.title"))
+                .detail(tr!("netinfo.nx.detail", ip = nx.join(", ")))
+                .advice(tr!("netinfo.nx.a1")),
+        );
+    }
+    (!checked.is_empty()).then(|| Finding::new(Category::Network, Severity::Ok, tr!("netinfo.hijack.ok")))
+}
+
+fn dns_integrity() -> Option<Finding> {
+    let answers: Vec<Option<Vec<String>>> = FIXED_NAMES.iter().map(|(n, _)| resolve_v4(n)).collect();
+    // Un nome che non esiste: deve dare errore, non un indirizzo.
+    let mut rnd = [0u8; 6];
+    let _ = getrandom::fill(&mut rnd);
+    let nx = resolve_v4(&format!("boxsentry-{}.example.com", hex::encode(rnd))).unwrap_or_default();
+    dns_integrity_verdict(&answers, &nx)
 }
 
 pub(crate) fn dns_label(d: &DnsServer) -> String {
@@ -531,6 +583,15 @@ pub(crate) fn dns_finding(dns: &[DnsServer]) -> Option<Finding> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dns_falsificato() {
+        let ok = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(dns_integrity_verdict(&[ok(&["1.1.1.1", "1.0.0.1"]), ok(&["8.8.8.8"]), ok(&["9.9.9.9"])], &[]).unwrap().severity, Severity::Ok);
+        assert_eq!(dns_integrity_verdict(&[ok(&["6.6.6.6"]), ok(&["6.6.6.6"]), ok(&["9.9.9.9"])], &[]).unwrap().severity, Severity::Critical);
+        assert_eq!(dns_integrity_verdict(&[ok(&["1.1.1.1"]), ok(&["8.8.8.8"]), ok(&["9.9.9.9"])], &["92.242.132.24".into()]).unwrap().severity, Severity::Info);
+        assert!(dns_integrity_verdict(&[None, None, None], &[]).is_none());
+    }
+
     use super::*;
 
     #[test]

@@ -34,6 +34,9 @@ Außerdem:
 - **Firmware-Updates** (BIOS/UEFI, SSDs, Docks …) mit [fwupd](https://fwupd.org) unter Linux.
 - **Dienste, die andere Geräte im Netzwerk erreichen**, mit dem Namen des Dienstes, wenn bekannt, und **Docker-Container-Ports**, die für das ganze Netzwerk offen sind (auch solche, die ufw/firewalld umgehen).
 - **hosts-Datei**, die wichtige Websites umleitet oder blockiert (Banken, Updates, Virenschutz), **System-Proxy** und PAC-Skripte, **hinzugefügte Stammzertifikate** (Linux und macOS, mit Warnung bei bekannt gefährlichen wie Superfish und bei Werkzeugen, die verschlüsselten Verkehr mitlesen).
+- **Erweiterte Windows-Schutzfunktionen** (aus der Registry, ohne PowerShell): Speicherintegrität, LSA-Schutz, intelligente App-Steuerung, Blockieren potenziell unerwünschter Apps und überwachter Ordnerzugriff.
+- **XProtect** (macOS): Warnung, wenn der integrierte Malware-Schutz seit über 60 Tagen nicht aktualisiert wurde.
+- **Linux**: `sudo` ohne Passwort für alle Befehle und für jeden beschreibbare PATH-Ordner.
 - **Linux:** automatische Sicherheitsupdates, AppArmor/SELinux und Schutz vor Prozessorlücken.
 - **Bereits installierte Open-Source-Werkzeuge:** Mit [ClamAV](https://www.clamav.net) prüft BoxSentry, ob die Signaturen aktuell sind, und scannt den Download-Ordner; mit [Lynis](https://cisofy.com/lynis/) (Linux und macOS) zeigt es dessen Härtungsindex und Warnungen.
 
@@ -75,6 +78,8 @@ BoxSentry liest nur Konfigurationsdateien: **Es greift niemals auf Cookies oder 
 - **Geschwindigkeitstest** auf Wunsch (Download, Upload, Latenz und Jitter) mit den Testservern von Cloudflare: Er gehört nicht zur vollständigen Prüfung und zählt nicht zur Bewertung.
 
 BoxSentry analysiert nur Ihre öffentliche IP und das Netzwerk, mit dem der Computer verbunden ist.
+- **Manipuliertes DNS**: vergleicht die Antworten des verwendeten DNS für Namen mit festen Adressen (1.1.1.1, 8.8.8.8, 9.9.9.9), um einen kompromittierten Router zu erkennen; meldet auch Anbieter, die falsche Adressen auf Werbeseiten umleiten.
+- **Geräte im Netzwerk**: wer verbunden ist (Name, Hersteller, IP, MAC), neue Geräte hervorgehoben. Kein Portscan: Die ARP-Tabelle wird gelesen, Namen werden beim Router und per mDNS erfragt.
 
 ### Datenlecks & Identität
 - **E-Mail** → [XposedOrNot](https://xposedornot.com) und die öffentliche API von [LeakCheck](https://leakcheck.io): die Datenlecks, in denen sie vorkommt, und welche Daten offengelegt wurden.
@@ -93,9 +98,16 @@ Die Schaltfläche **Bericht exportieren** speichert einen HTML-Bericht mit Siche
 
 Im Terminal (auch auf einem Server per SSH): `boxsentry --cli` (Textbericht), `boxsentry --json` (Ergebnisse als JSON), `boxsentry --report bericht.html`, `boxsentry --help`. Exit-Code: 0 = keine Probleme, 1 = zu behebende Probleme, 2 = schwere Probleme.
 
+### Werkzeuge
+- **Link prüfen**, der per E-Mail, SMS oder WhatsApp kam, ohne ihn zu öffnen: Namen von Banken und Diensten auf inoffiziellen Seiten (PayPal, Amazon, Sparkasse-Imitate …), fast gleiche Namen, täuschende Zeichen, Zahlenadressen, Kurzlinks (man sieht das Ziel), Alter der Domain (RDAP) und öffentliche Phishing-Listen (OpenPhish, Phishing Army).
+- **Heruntergeladene Datei prüfen** (auch per Drag & Drop ins Fenster): Nur der Fingerabdruck der Datei wird im Malware Hash Registry von Team Cymru und bei CIRCL hashlookup gesucht, mit Link zu VirusTotal. Die Datei verlässt nie den Computer.
+- **Passwort- und Passphrase-Generator**, komplett lokal, mit Stärkeeinschätzung.
+
 ### Verlauf und automatische Prüfung
 - **Verlauf**: Nach jeder vollständigen Prüfung vergleicht die Übersicht sie mit der vorherigen (Punktzahl, gelöste und neue Probleme) und zeigt ein Diagramm der letzten Punktzahlen. Der Verlauf (Datum, Punktzahl und Titel der Probleme) bleibt auf dem Computer und lässt sich in den Einstellungen löschen.
 - **Automatische Prüfung** täglich oder wöchentlich, in den Einstellungen: BoxSentry prüft den Computer ohne Fenster und benachrichtigt nur bei neuen oder schweren Problemen. Es nutzt einen systemd-Timer des Benutzers (Linux), eine geplante Aufgabe (Windows) oder einen LaunchAgent (macOS), ohne Administratorrechte.
+- **Problem ignorieren**, das Sie kennen und akzeptieren (Schaltfläche «Ignorieren»). Es zählt nicht mehr zur Punktzahl, im Bericht oder bei der automatischen Prüfung und bleibt unten in seinem Bereich, wo es sich wiederherstellen lässt.
+- **Überwachung** bei der automatischen Prüfung: Benachrichtigung, wenn eine gewählte E-Mail in einem neuen Datenleck auftaucht oder sich ein neues Gerät mit dem Netzwerk verbindet.
 
 ### Updates, Design und Transparenz
 - **Automatische Updates:** Beim Start prüft BoxSentry auf GitHub, ob es eine neue Version gibt, und installiert sie mit der Schaltfläche „Jetzt aktualisieren“ – unabhängig von der Installationsart (portabel, Installationsprogramm, macOS-App, AppImage, .deb/.rpm). Jede Datei wird anhand ihres veröffentlichten SHA-256-Fingerabdrucks geprüft; stimmt er nicht, wird das Update abgelehnt. Die Prüfung beim Start lässt sich in den Einstellungen ausschalten.
@@ -183,6 +195,10 @@ src/
     ├── speedtest.rs     Geschwindigkeitstest
     ├── leaks.rs         Datenlecks & Identität: E-Mail, Telefon und Passwort
     ├── sender.rs        verdächtige Absender
+    ├── link.rs          Prüfung eines verdächtigen Links
+    ├── filecheck.rs     Prüfung einer Datei über ihren Fingerabdruck
+    ├── passgen.rs       Passwort- und Passphrase-Generator
+    ├── lan.rs           Geräte im Netzwerk
     └── domain.rs        SPF, DKIM, DMARC einer Domain
 locales/                 Übersetzungen (IT, EN, FR, DE, ES)
 ```
@@ -190,6 +206,14 @@ locales/                 Übersetzungen (IT, EN, FR, DE, ES)
 ## Grenzen
 
 BoxSentry prüft den **Sicherheitsstatus** des Computers: Es ist kein Virenschutz und ersetzt keinen professionellen Schwachstellenscanner. Einige Ergebnisse hängen von externen Diensten ab, die sich ändern oder vorübergehend nicht verfügbar sein können.
+
+## Codesignatur
+
+Die Windows-Versionen werden kostenlos von [SignPath.io](https://about.signpath.io) signiert, mit einem Zertifikat der [SignPath Foundation](https://signpath.org) (Antrag läuft: siehe [SIGNING.md](SIGNING.md)).
+
+- Signiert werden nur Dateien, die GitHub Actions aus diesem Repository für veröffentlichte Releases erstellt.
+- Autor und Freigabe der Signaturen: Marco Giannini ([@marcogiannini](https://github.com/marcogiannini)).
+- Datenschutz: BoxSentry überträgt keine Daten außer den im Hinweis «So funktioniert die Prüfung» und in dieser README beschriebenen.
 
 ## Lizenz
 

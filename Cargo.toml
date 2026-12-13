@@ -1,6 +1,6 @@
 [package]
 name = "boxsentry"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 description = "Controllo di sicurezza e privacy per Windows, macOS e Linux"
 authors = ["Marco Giannini - Marco's Box"]
@@ -12,14 +12,17 @@ readme = "README.md"
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dirs = "7.0.0"
+eff-wordlist = "1.0.3"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
 # Simboli e icone (▶ → 📄 …) inclusi nel programma, indipendenti dai font di sistema.
 egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 flate2 = "1.1.11"
+getrandom = "0.4.4"
 hex = "0.4.3"
 hmac = "0.13.0"
 igd-next = "0.18.0"
 notify-rust = "4.19.0"
+oui-data = "0.2.4"
 reqwest = { version = "0.13.5", features = ["blocking", "json"] }
 rfd = "0.18.0"
 rust-i18n = "4"

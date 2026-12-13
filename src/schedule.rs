@@ -195,12 +195,29 @@ pub fn apply(_freq: Freq) -> Result<(), String> {
 
 /// Scansione senza finestra: salva nello storico e manda una notifica se serve.
 pub fn background_scan() {
+    let config = crate::config::Config::load();
     let all = crate::checks::full_scan();
-    let refs: Vec<&Finding> = all.iter().collect();
+    let refs: Vec<&Finding> = all.iter().filter(|f| !config.is_ignored(f)).collect();
     let entry = crate::history::Entry::from_findings(&refs, true);
     let prev = crate::history::append(entry.clone());
     let new = prev.as_ref().map(|p| crate::history::diff(p, &entry).1).unwrap_or_else(|| entry.problems.clone());
     let crit = refs.iter().filter(|f| f.severity == Severity::Critical).count();
+    // Email da tenere d'occhio e nuovi dispositivi sulla rete: notifiche separate.
+    for email in &config.watch_emails {
+        if let Some(fresh) = new_breaches(email) {
+            notify(&tr!("watch.notify.email", email = email, list = fresh.join(", ")));
+        }
+    }
+    if config.watch_devices
+        && let Some(devices) = crate::checks::lan::scan()
+    {
+        let fresh: Vec<&crate::checks::lan::Device> = devices.iter().filter(|d| d.new).collect();
+        if !fresh.is_empty() {
+            let names: Vec<String> = fresh.iter().map(|d| d.name.clone().or(d.vendor.clone()).unwrap_or_else(|| d.ip.clone())).collect();
+            notify(&tr!(crate::i18n::plural("watch.notify.devices", fresh.len()), n = fresh.len(), list = names.join(", ")));
+            crate::checks::lan::remember(&devices);
+        }
+    }
     if new.is_empty() && crit == 0 {
         return; // nulla di nuovo: nessuna notifica
     }
@@ -214,6 +231,20 @@ pub fn background_scan() {
         b
     };
     notify(&body);
+}
+
+/// Furti di dati nuovi per un'email rispetto all'ultimo controllo (salvati in `watch.json`, solo
+/// i nomi dei furti). `None` se non c'è nulla di nuovo o il servizio non risponde.
+fn new_breaches(email: &str) -> Option<Vec<String>> {
+    let names = crate::checks::leaks::breach_names(email)?;
+    let path = crate::config::data_dir()?.join("watch.json");
+    let mut v: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let known: Option<Vec<String>> = v[email].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+    v[email] = serde_json::json!(names);
+    let _ = std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default());
+    // Primo controllo: si memorizza lo stato senza notificare quelli già noti.
+    let fresh: Vec<String> = names.into_iter().filter(|n| known.as_ref().is_some_and(|k| !k.contains(n))).collect();
+    (!fresh.is_empty()).then_some(fresh)
 }
 
 fn notify(body: &str) {

@@ -34,6 +34,9 @@ Also:
 - **Firmware updates** (BIOS/UEFI, SSDs, docks…) with [fwupd](https://fwupd.org) on Linux.
 - **Services reachable by other devices on the network**, with the service name when known, and **Docker container ports** open to the whole network (including those that bypass ufw/firewalld).
 - **hosts file** that redirects or blocks important sites (banks, updates, antivirus), **system proxy** and PAC scripts, **added root certificates** (Linux and macOS, with a warning for known dangerous ones such as Superfish, and for tools that intercept encrypted traffic).
+- **Advanced Windows protections** (from the registry, without PowerShell): memory integrity, LSA protection, Smart App Control, potentially unwanted app blocking and controlled folder access.
+- **XProtect** (macOS): warning if the built-in antimalware hasn't been updated for more than 60 days.
+- **Linux**: `sudo` without a password for all commands, and PATH folders writable by anyone.
 - **Linux:** automatic security updates, AppArmor/SELinux and processor-flaw mitigations.
 - **Open source tools already installed:** with [ClamAV](https://www.clamav.net), BoxSentry checks that signatures are up to date and scans the Downloads folder; with [Lynis](https://cisofy.com/lynis/) (Linux and macOS), it shows its hardening index and warnings.
 
@@ -75,6 +78,8 @@ BoxSentry only reads configuration files: **it never accesses cookies or history
 - **Speed test** on demand (download, upload, latency and jitter) with Cloudflare's test servers: it is not part of the full scan and does not count in the score.
 
 BoxSentry only analyses your public IP and the network the computer is connected to.
+- **Tampered DNS**: compares the answers of the DNS in use for names with fixed addresses (1.1.1.1, 8.8.8.8, 9.9.9.9) to detect a compromised router; also flags providers that redirect wrong addresses to advertising pages.
+- **Devices on the network**: who is connected (name, manufacturer, IP, MAC), with new devices highlighted. No port scanning: the ARP table is read and names are asked to the router and via mDNS.
 
 ### Leaks & identity
 - **Email** → [XposedOrNot](https://xposedornot.com) and the public [LeakCheck](https://leakcheck.io) API: the data breaches it appears in and which data was exposed.
@@ -93,9 +98,16 @@ The **Export report** button saves an HTML report with a security score (0–100
 
 From the terminal (also on a server over SSH): `boxsentry --cli` (text report), `boxsentry --json` (results in JSON), `boxsentry --report report.html`, `boxsentry --help`. Exit code: 0 = no problems, 1 = problems to fix, 2 = serious problems.
 
+### Tools
+- **Check a link** received by email, text message or WhatsApp, without opening it: names of banks and services used by unofficial sites (PayPal, Amazon, Poste, Intesa, UniCredit…), near-identical names, deceptive characters, numeric addresses, short links (you see where they lead), domain age (RDAP) and public phishing lists (OpenPhish, Phishing Army).
+- **Check a downloaded file** (also by dragging it onto the window): only the file's fingerprint is looked up in Team Cymru's Malware Hash Registry and in CIRCL hashlookup, with a link to VirusTotal. The file never leaves the computer.
+- **Password and passphrase generator**, entirely local, with a strength estimate.
+
 ### History and automatic scan
 - **Progress**: after every full check the Overview compares it with the previous one (score, problems solved and new) and shows a chart of the latest scores. The history (date, score and titles of the problems) stays on the computer and can be deleted in Settings.
 - **Automatic scan** every day or every week, from Settings: BoxSentry checks the computer without opening the window and sends a notification only if it finds new or serious problems. It uses a user systemd timer (Linux), a scheduled task (Windows) or a LaunchAgent (macOS), without administrator rights.
+- **Ignore a problem** you know about and accept («Ignore» button). It no longer counts in the score, the report or the automatic scan, and stays at the bottom of its section, where you can restore it.
+- **Watch** during the automatic scan: a notification when a chosen email appears in a new data leak or when a new device connects to the network.
 
 ### Updates, theme and transparency
 - **Automatic updates:** at startup BoxSentry checks GitHub for a new version and installs it with the «Update now» button, whatever the installation type (portable, installer, macOS app, AppImage, .deb/.rpm). Every file is verified against its published SHA-256 fingerprint; if it doesn't match, the update is refused. The check at startup can be turned off in Settings.
@@ -183,6 +195,10 @@ src/
     ├── speedtest.rs     speed test
     ├── leaks.rs         Leaks & identity: email, phone and password
     ├── sender.rs        suspicious senders
+    ├── link.rs          check of a suspicious link
+    ├── filecheck.rs     check of a file by its fingerprint
+    ├── passgen.rs       password and passphrase generator
+    ├── lan.rs           devices on the network
     └── domain.rs        SPF, DKIM, DMARC of a domain
 locales/                 translations (IT, EN, FR, DE, ES)
 ```
@@ -190,6 +206,14 @@ locales/                 translations (IT, EN, FR, DE, ES)
 ## Limitations
 
 BoxSentry checks the computer's **security posture**: it is not an antivirus and does not replace a professional vulnerability scanner. Some results depend on external services that may change or be temporarily unavailable.
+
+## Code signing
+
+The Windows releases will be signed for free by [SignPath.io](https://about.signpath.io), with a certificate by [SignPath Foundation](https://signpath.org) (application in progress: see [SIGNING.md](SIGNING.md)).
+
+- Only files built by GitHub Actions from this repository, for published releases, are signed.
+- Author and signing approver: Marco Giannini ([@marcogiannini](https://github.com/marcogiannini)).
+- Privacy: BoxSentry transfers no data other than what is described in the «How the scan works» notice and in this README.
 
 ## License
 

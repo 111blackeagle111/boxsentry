@@ -67,6 +67,7 @@ fn apply_theme(ctx: &egui::Context, theme: Theme) {
 enum Tab {
     Home,
     Section(Category),
+    Tools,
     Settings,
     About,
 }
@@ -87,6 +88,9 @@ enum Job {
     Sender,
     /// Controllo SPF/DKIM/DMARC di un dominio: come sopra, non conta nel punteggio.
     Domain,
+    /// Strumenti: controllo di un link e di un file (non contano nel punteggio).
+    Link,
+    File,
 }
 
 impl Job {
@@ -97,13 +101,13 @@ impl Job {
             Job::Browser => Category::Browser,
             Job::Privacy => Category::Privacy,
             Job::Network => Category::Network,
-            Job::Email | Job::Phone | Job::Password | Job::Sender | Job::Domain => Category::Leaks,
+            Job::Email | Job::Phone | Job::Password | Job::Sender | Job::Domain | Job::Link | Job::File => Category::Leaks,
         }
     }
 
     /// Il risultato conta nel punteggio, nei contatori e nel report.
     fn scored(self) -> bool {
-        !matches!(self, Job::Sender | Job::Domain)
+        !matches!(self, Job::Sender | Job::Domain | Job::Link | Job::File)
     }
 
     /// Scansione della sezione indicata (per le sezioni del computer).
@@ -167,10 +171,20 @@ fn cat_status(list: &[&Finding], running: bool, cat: Category, p: &style::Palett
 
 /// Estrae un comando da copiare da un consiglio ("… con: sudo apt upgrade").
 fn command_in(text: &str) -> Option<String> {
-    let start = ["sudo ", "csrutil ", "systemctl ", "flatpak ", "winget ", "brew "].iter().filter_map(|k| text.find(k)).min()?;
+    const STARTS: &[&str] = &[
+        "sudo ", "csrutil ", "systemctl ", "flatpak ", "winget ", "brew ", "ssh-keygen ", "bluetoothctl ", "fwupdmgr ", "ubuntu-report ",
+        "git config ", "chmod ", "Get-NetTCPConnection ", "Disable-LocalUser ", "spctl ", "softwareupdate ", "defaults ", "ufw ",
+    ];
+    let start = STARTS
+        .iter()
+        // Solo all'inizio di una parola ("flatpak" dentro "Flatpak" non conta).
+        .filter_map(|k| text.match_indices(k).map(|(i, _)| i).find(|i| *i == 0 || text[..*i].ends_with([' ', ':', '«'])))
+        .min()?;
     let mut cmd = &text[start..];
-    if let Some(i) = cmd.find(" (") {
-        cmd = &cmd[..i];
+    for stop in [" (", "»", " — "] {
+        if let Some(i) = cmd.find(stop) {
+            cmd = &cmd[..i];
+        }
     }
     Some(cmd.trim().trim_end_matches('.').to_string())
 }
@@ -186,6 +200,16 @@ pub struct BoxSentryApp {
     phone: String,
     sender: String,
     domain: String,
+    link: String,
+    file: Option<PathBuf>,
+    /// Generatore: passphrase (true) o password, lunghezza, simboli, parole, risultato.
+    pg_phrase: bool,
+    pg_len: usize,
+    pg_symbols: bool,
+    pg_words: usize,
+    pg_out: Zeroizing<String>,
+    lan: Arc<std::sync::Mutex<LanState>>,
+    watch_email: String,
     password: Zeroizing<String>,
     key_input: Zeroizing<String>,
     status: Option<(bool, String)>,
@@ -210,6 +234,14 @@ pub struct BoxSentryApp {
     photo_cancel: Arc<AtomicBool>,
     photo_folder: Option<PathBuf>,
     photo_confirm: bool,
+}
+
+/// Stato della ricerca dei dispositivi sulla rete.
+#[derive(Clone)]
+enum LanState {
+    Idle,
+    Scanning,
+    Done(Option<Vec<checks::lan::Device>>),
 }
 
 /// Stato della ricerca delle foto con la posizione.
@@ -254,6 +286,15 @@ impl BoxSentryApp {
             phone: String::new(),
             sender: String::new(),
             domain: String::new(),
+            link: String::new(),
+            file: None,
+            pg_phrase: false,
+            pg_len: 20,
+            pg_symbols: true,
+            pg_words: 6,
+            pg_out: Zeroizing::new(String::new()),
+            lan: Arc::new(std::sync::Mutex::new(LanState::Idle)),
+            watch_email: String::new(),
             password: Zeroizing::new(String::new()),
             key_input,
             status: None,
@@ -333,6 +374,8 @@ impl BoxSentryApp {
         let phone = self.phone.clone();
         let sender = self.sender.clone();
         let domain = self.domain.clone();
+        let link = self.link.clone();
+        let file = self.file.as_ref().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
         let key = self.config.leakcheck_key.clone();
         // La password viene spostata (non copiata) nel thread e azzerata dopo il controllo.
         let password = if job == Job::Password { Zeroizing::new(std::mem::take(&mut *self.password)) } else { Zeroizing::new(String::new()) };
@@ -348,6 +391,8 @@ impl BoxSentryApp {
                 Job::Password => checks::leaks::check_password(password),
                 Job::Sender => checks::sender::check(&sender),
                 Job::Domain => checks::domain::check(&domain),
+                Job::Link => checks::link::check(&link),
+                Job::File => checks::filecheck::check(&file),
             };
             let _ = tx.send((job, res));
             ctx.request_repaint();
@@ -364,7 +409,7 @@ impl BoxSentryApp {
     /// Salva nello storico la scansione completa appena finita (solo le aree del computer,
     /// come la scansione automatica, così i punteggi sono confrontabili).
     fn save_history(&mut self) {
-        let list: Vec<&Finding> = self.results.iter().filter(|(j, _)| SCAN_JOBS.contains(j)).flat_map(|(_, f)| f.iter()).collect();
+        let list: Vec<&Finding> = self.results.iter().filter(|(j, _)| SCAN_JOBS.contains(j)).flat_map(|(_, f)| f.iter()).filter(|f| !self.config.is_ignored(f)).collect();
         if list.is_empty() {
             return;
         }
@@ -425,10 +470,37 @@ impl BoxSentryApp {
         });
     }
 
+    /// Risultati di un'area, esclusi i problemi ignorati dall'utente.
     fn findings(&self, cat: Category) -> Vec<&Finding> {
-        let mut v: Vec<&Finding> = self.results.iter().filter(|(j, _)| j.category() == cat && j.scored()).flat_map(|(_, f)| f.iter()).collect();
+        let mut v: Vec<&Finding> = self
+            .results
+            .iter()
+            .filter(|(j, _)| j.category() == cat && j.scored())
+            .flat_map(|(_, f)| f.iter())
+            .filter(|f| !self.config.is_ignored(f))
+            .collect();
         v.sort_by_key(|f| std::cmp::Reverse(f.severity));
         v
+    }
+
+    /// Problemi di un'area che l'utente ha deciso di ignorare.
+    fn ignored_findings(&self, cat: Category) -> Vec<Finding> {
+        self.results
+            .iter()
+            .filter(|(j, _)| j.category() == cat && j.scored())
+            .flat_map(|(_, f)| f.iter())
+            .filter(|f| self.config.is_ignored(f))
+            .cloned()
+            .collect()
+    }
+
+    fn set_ignored(&mut self, key: String, ignore: bool) {
+        self.config.ignored.retain(|k| *k != key);
+        if ignore {
+            self.config.ignored.push(key);
+        }
+        self.config.save();
+        self.status = Some((true, tr!(if ignore { "ignore.done" } else { "ignore.restored" })));
     }
 
     fn all_findings(&self) -> Vec<&Finding> {
@@ -490,7 +562,8 @@ impl BoxSentryApp {
 // ---------------------------------------------------------------------------
 
 /// Scheda di un problema: gravità, titolo, spiegazione e passaggi numerati per risolverlo.
-fn finding_card(ui: &mut egui::Ui, f: &Finding, with_category: bool, status: &mut Option<(bool, String)>) {
+/// `ignore`: se presente, mostra il pulsante «Ignora» e vi scrive la chiave del problema.
+fn finding_card(ui: &mut egui::Ui, f: &Finding, with_category: bool, status: &mut Option<(bool, String)>, ignore: Option<&mut Option<String>>) {
     let p = pal(ui);
     let color = p.severity(f.severity);
     card(ui, Some(color), |ui| {
@@ -498,6 +571,13 @@ fn finding_card(ui: &mut egui::Ui, f: &Finding, with_category: bool, status: &mu
             pill(ui, &f.severity.label(), color);
             if with_category {
                 ui.label(RichText::new(format!("{}  {}", cat_icon(f.category), f.category.label())).color(p.weak));
+            }
+            if let Some(ignore) = ignore {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(format!("🙈 {}", tr!("ignore.button"))).on_hover_text(tr!("ignore.hint")).clicked() {
+                        *ignore = Some(f.ignore_key());
+                    }
+                });
             }
         });
         ui.add_space(2.0);
@@ -526,10 +606,10 @@ fn finding_card(ui: &mut egui::Ui, f: &Finding, with_category: bool, status: &mu
 }
 
 /// Elenco dei risultati di una sezione: prima i problemi, poi i suggerimenti, poi i controlli superati (raggruppati).
-fn findings_list(ui: &mut egui::Ui, list: &[&Finding], id: &str, status: &mut Option<(bool, String)>) {
+fn findings_list(ui: &mut egui::Ui, list: &[&Finding], id: &str, status: &mut Option<(bool, String)>, ignore: &mut Option<String>) {
     let p = pal(ui);
     for f in list.iter().filter(|f| f.severity != Severity::Ok) {
-        finding_card(ui, f, false, status);
+        finding_card(ui, f, false, status, Some(&mut *ignore));
     }
     let passed: Vec<&&Finding> = list.iter().filter(|f| f.severity == Severity::Ok).collect();
     if passed.is_empty() {
@@ -582,7 +662,15 @@ impl eframe::App for BoxSentryApp {
                 UpdateMsg::Installed(Err(e)) => self.update = UpdateState::Failed(e),
             }
         }
-        let photos_busy = self.photos.lock().is_ok_and(|s| matches!(*s, PhotoState::Scanning | PhotoState::Removing(_)));
+        let photos_busy = self.photos.lock().is_ok_and(|s| matches!(*s, PhotoState::Scanning | PhotoState::Removing(_)))
+            || self.lan.lock().is_ok_and(|s| matches!(*s, LanState::Scanning));
+        // File trascinato nella finestra: si controlla nella sezione Strumenti.
+        if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| !p.as_os_str().is_empty())) {
+            self.file = Some(path);
+            self.tab = Tab::Tools;
+            self.running.remove(&Job::File);
+            self.start(Job::File, &ctx);
+        }
         if !self.running.is_empty() || photos_busy || matches!(self.update, UpdateState::Installing(..)) {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
@@ -617,6 +705,7 @@ impl eframe::App for BoxSentryApp {
                     Tab::Home => self.home(ui, &ctx),
                     Tab::Section(Category::Leaks) => self.leaks(ui, &ctx),
                     Tab::Section(cat) => self.section(ui, cat, &ctx),
+                    Tab::Tools => self.tools(ui, &ctx),
                     Tab::Settings => self.settings(ui, &ctx),
                     Tab::About => self.about(ui),
                 }
@@ -661,6 +750,9 @@ impl BoxSentryApp {
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(8.0);
+        if style::nav_item(ui, self.tab == Tab::Tools, "🧰", &tr!("nav.tools"), None, self.running.contains(&Job::Link) || self.running.contains(&Job::File)).clicked() {
+            self.tab = Tab::Tools;
+        }
         let upd = matches!(self.update, UpdateState::Available(_)).then_some((1, p.info));
         if style::nav_item(ui, self.tab == Tab::Settings, "⚙", &tr!("nav.settings"), upd, false).clicked() {
             self.tab = Tab::Settings;
@@ -845,10 +937,14 @@ impl BoxSentryApp {
             ui.label(RichText::new(tr!("report.todo")).size(19.0).strong());
             ui.add_space(6.0);
             let mut status = self.status.take();
+            let mut ignore = None;
             for f in problems {
-                finding_card(ui, f, true, &mut status);
+                finding_card(ui, f, true, &mut status, Some(&mut ignore));
             }
             self.status = status;
+            if let Some(key) = ignore {
+                self.set_ignored(key, true);
+            }
         } else if scanned && !busy {
             ui.add_space(8.0);
             card(ui, Some(p.ok), |ui| {
@@ -888,6 +984,7 @@ impl BoxSentryApp {
         ui.add_space(12.0);
         if cat == Category::Network {
             self.connection_cards(ui, ctx);
+            self.lan_card(ui, ctx);
         }
         if cat == Category::Privacy {
             self.photos_card(ui, ctx);
@@ -898,8 +995,282 @@ impl BoxSentryApp {
             card(ui, None, |ui| weak(ui, tr!("ui.no_results")));
         }
         let mut status = self.status.take();
-        findings_list(ui, &refs, &format!("{job:?}"), &mut status);
+        let mut ignore = None;
+        findings_list(ui, &refs, &format!("{job:?}"), &mut status, &mut ignore);
         self.status = status;
+        if let Some(key) = ignore {
+            self.set_ignored(key, true);
+        }
+        // Problemi ignorati: non contano nel punteggio, ma si possono ripristinare.
+        let ignored = self.ignored_findings(cat);
+        if !ignored.is_empty() {
+            let p = pal(ui);
+            let mut restore = None;
+            card(ui, Some(p.weak), |ui| {
+                egui::CollapsingHeader::new(RichText::new(format!("🙈  {}", tr!(crate::i18n::plural("ignore.list", ignored.len()), n = ignored.len()))).strong().color(p.weak))
+                    .id_salt(("ignored", cat.key()))
+                    .show(ui, |ui| {
+                        weak(ui, tr!("ignore.list_desc"));
+                        for f in &ignored {
+                            ui.horizontal_wrapped(|ui| {
+                                pill(ui, &f.severity.label(), p.severity(f.severity));
+                                ui.label(&f.title);
+                                if ui.small_button(tr!("ignore.restore")).clicked() {
+                                    restore = Some(f.ignore_key());
+                                }
+                            });
+                        }
+                    });
+            });
+            ui.add_space(10.0);
+            if let Some(key) = restore {
+                self.set_ignored(key, false);
+            }
+        }
+    }
+
+    /// Scheda "Dispositivi sulla rete" nella sezione Rete.
+    fn lan_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = pal(ui);
+        let state = self.lan.lock().map(|s| s.clone()).unwrap_or(LanState::Idle);
+        let mut start = false;
+        let mut remember: Option<Vec<checks::lan::Device>> = None;
+        card(ui, None, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("📶").size(24.0));
+                ui.label(RichText::new(tr!("lan.title")).strong().size(17.0));
+                info_tip(ui, "lan_info", tr!("lan.note"));
+            });
+            info_tip_text(ui, "lan_info");
+            weak(ui, tr!("lan.desc"));
+            ui.add_space(6.0);
+            match &state {
+                LanState::Idle => {
+                    if primary_button(ui, &format!("🔍  {}", tr!("lan.search")), true).clicked() {
+                        start = true;
+                    }
+                }
+                LanState::Scanning => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().color(p.accent));
+                        ui.label(tr!("lan.scanning"));
+                    });
+                }
+                LanState::Done(None) => {
+                    ui.label(RichText::new(tr!("lan.no_network")).color(p.warn));
+                    if ui.button(format!("↻  {}", tr!("lan.again"))).clicked() {
+                        start = true;
+                    }
+                }
+                LanState::Done(Some(list)) => {
+                    let new = list.iter().filter(|d| d.new).count();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(tr!(crate::i18n::plural("lan.found", list.len()), n = list.len())).strong());
+                        if new > 0 {
+                            pill(ui, &tr!(crate::i18n::plural("lan.new_count", new), n = new), p.warn);
+                        }
+                    });
+                    ui.add_space(4.0);
+                    egui::Grid::new("lan_grid").num_columns(4).spacing([18.0, 6.0]).striped(true).show(ui, |ui| {
+                        for d in list {
+                            let icon = if d.is_router {
+                                "📡"
+                            } else if d.is_me {
+                                "💻"
+                            } else if d.random_mac {
+                                "📱"
+                            } else {
+                                "🔌"
+                            };
+                            let mut name = d.name.clone().unwrap_or_else(|| "—".into());
+                            if d.is_me {
+                                name = format!("{name} ({})", tr!("lan.me"));
+                            } else if d.is_router {
+                                name = format!("{name} ({})", tr!("lan.router"));
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(icon);
+                                ui.label(RichText::new(name).strong());
+                                if d.new {
+                                    pill(ui, &tr!("lan.new"), p.warn);
+                                }
+                            });
+                            let vendor = if d.random_mac { tr!("lan.private_mac") } else { d.vendor.clone().unwrap_or_else(|| "—".into()) };
+                            ui.label(RichText::new(vendor).color(p.weak));
+                            ui.label(&d.ip);
+                            ui.label(RichText::new(&d.mac).monospace().color(p.weak));
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    weak(ui, tr!("lan.hint"));
+                    ui.horizontal_wrapped(|ui| {
+                        if new > 0 && ui.button(format!("✓  {}", tr!("lan.remember"))).clicked() {
+                            remember = Some(list.clone());
+                        }
+                        if ui.button(format!("↻  {}", tr!("lan.again"))).clicked() {
+                            start = true;
+                        }
+                    });
+                }
+            }
+        });
+        ui.add_space(12.0);
+        if let Some(list) = remember {
+            checks::lan::remember(&list);
+            if let Ok(mut s) = self.lan.lock() {
+                *s = LanState::Done(Some(list.into_iter().map(|mut d| {
+                    d.new = false;
+                    d
+                }).collect()));
+            }
+        }
+        if start {
+            if let Ok(mut s) = self.lan.lock() {
+                *s = LanState::Scanning;
+            }
+            let (state, ctx) = (self.lan.clone(), ctx.clone());
+            thread::spawn(move || {
+                let res = checks::lan::scan();
+                if let Ok(mut s) = state.lock() {
+                    *s = LanState::Done(res);
+                }
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    /// Sezione Strumenti: controllo di un link, di un file e generatore di password.
+    fn tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = pal(ui);
+        ui.label(RichText::new(format!("🧰  {}", tr!("nav.tools"))).size(26.0).strong());
+        ui.add_space(4.0);
+        weak(ui, tr!("tools.intro"));
+        ui.add_space(14.0);
+        let mut run: Option<Job> = None;
+
+        // Link sospetto.
+        card(ui, None, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("🔗").size(24.0));
+                ui.label(RichText::new(tr!("link.card")).strong().size(17.0));
+                info_tip(ui, "tool_link", tr!("link.note"));
+            });
+            info_tip_text(ui, "tool_link");
+            weak(ui, tr!("link.desc"));
+            ui.add_space(6.0);
+            let resp = ui.add(egui::TextEdit::singleline(&mut self.link).hint_text("https://…").desired_width(f32::INFINITY).margin(Margin::symmetric(8, 6)));
+            let ok = checks::link::valid(&self.link) && !self.running.contains(&Job::Link);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ok, egui::Button::new(RichText::new(tr!("ui.leaks.check")).strong())).clicked()
+                    || (ok && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    run = Some(Job::Link);
+                }
+                if self.running.contains(&Job::Link) {
+                    ui.spinner();
+                }
+            });
+        });
+        ui.add_space(8.0);
+        self.tool_results(ui, Job::Link);
+
+        // File scaricato.
+        card(ui, None, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("📄").size(24.0));
+                ui.label(RichText::new(tr!("file.card")).strong().size(17.0));
+                info_tip(ui, "tool_file", tr!("file.note"));
+            });
+            info_tip_text(ui, "tool_file");
+            weak(ui, tr!("file.desc"));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!self.running.contains(&Job::File), egui::Button::new(RichText::new(format!("📁  {}", tr!("file.choose"))).strong())).clicked()
+                    && let Some(f) = rfd::FileDialog::new().set_title(tr!("file.choose")).pick_file()
+                {
+                    self.file = Some(f);
+                    run = Some(Job::File);
+                }
+                if let Some(f) = &self.file {
+                    ui.label(RichText::new(f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).color(p.weak));
+                }
+                if self.running.contains(&Job::File) {
+                    ui.spinner();
+                }
+            });
+        });
+        ui.add_space(8.0);
+        self.tool_results(ui, Job::File);
+
+        // Generatore di password.
+        card(ui, None, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("🔑").size(24.0));
+                ui.label(RichText::new(tr!("gen.card")).strong().size(17.0));
+            });
+            weak(ui, tr!("gen.desc"));
+            ui.add_space(6.0);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                changed |= ui.selectable_value(&mut self.pg_phrase, false, tr!("gen.password")).changed();
+                changed |= ui.selectable_value(&mut self.pg_phrase, true, tr!("gen.passphrase")).changed();
+            });
+            ui.horizontal_wrapped(|ui| {
+                if self.pg_phrase {
+                    changed |= ui.add(egui::Slider::new(&mut self.pg_words, 4..=10).text(tr!("gen.words"))).changed();
+                } else {
+                    changed |= ui.add(egui::Slider::new(&mut self.pg_len, 12..=64).text(tr!("gen.length"))).changed();
+                    changed |= ui.checkbox(&mut self.pg_symbols, tr!("gen.symbols")).changed();
+                }
+            });
+            let again = ui.button(format!("↻  {}", tr!("gen.new"))).clicked();
+            if again || changed || self.pg_out.is_empty() {
+                *self.pg_out = if self.pg_phrase { checks::passgen::passphrase(self.pg_words, "-") } else { checks::passgen::password(self.pg_len, self.pg_symbols) };
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Label::new(RichText::new(self.pg_out.as_str()).monospace().size(17.0).strong()).wrap());
+                if ui.button(format!("📋 {}", tr!("common.copy"))).clicked() {
+                    ui.ctx().copy_text(self.pg_out.to_string());
+                    self.status = Some((true, tr!("gen.copied")));
+                }
+            });
+            let bits = if self.pg_phrase { checks::passgen::passphrase_bits(self.pg_words) } else { checks::passgen::password_bits(self.pg_len, self.pg_symbols) };
+            let (txt, color) = if bits >= 80.0 { (tr!("gen.strong", bits = bits as u32), p.ok) } else { (tr!("gen.ok", bits = bits as u32), p.warn) };
+            ui.label(RichText::new(txt).color(color));
+        });
+        if let Some(job) = run {
+            self.start(job, ctx);
+        }
+    }
+
+    /// Risultati di uno strumento (link o file), sotto la sua scheda.
+    fn tool_results(&mut self, ui: &mut egui::Ui, job: Job) {
+        let Some(list) = self.results.get(&job).cloned() else {
+            ui.add_space(4.0);
+            return;
+        };
+        let p = pal(ui);
+        let mut status = self.status.take();
+        for f in &list {
+            if f.severity == Severity::Ok {
+                card(ui, Some(p.ok), |ui| {
+                    ui.label(RichText::new(format!("✓  {}", f.title)).strong().color(p.ok));
+                    if !f.detail.is_empty() {
+                        weak(ui, f.detail.clone());
+                    }
+                    for a in &f.advice {
+                        weak(ui, format!("• {a}"));
+                    }
+                });
+                ui.add_space(10.0);
+            } else {
+                finding_card(ui, f, false, &mut status, None);
+            }
+        }
+        self.status = status;
+        ui.add_space(6.0);
     }
 
     /// Andamento: confronto con la scansione precedente e grafico dei punteggi.
@@ -1443,7 +1814,7 @@ impl BoxSentryApp {
                     });
                     ui.add_space(10.0);
                 } else {
-                    finding_card(ui, f, false, &mut status);
+                    finding_card(ui, f, false, &mut status, None);
                 }
             }
         }
@@ -1570,6 +1941,42 @@ impl BoxSentryApp {
             });
             ui.add_space(4.0);
             weak(ui, tr!(if cfg!(windows) { "auto.how_win" } else if cfg!(target_os = "macos") { "auto.how_mac" } else { "auto.how_linux" }));
+            // Cosa controllare in più durante la scansione automatica.
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr!("watch.title")).strong());
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut self.config.watch_devices, tr!("watch.devices")).changed() {
+                    self.config.save();
+                }
+                if ui.small_button(tr!("watch.forget")).on_hover_text(tr!("watch.forget_hint")).clicked() {
+                    checks::lan::forget_all();
+                    self.status = Some((true, tr!("watch.forgotten")));
+                }
+            });
+            weak(ui, tr!("watch.emails_desc"));
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.watch_email).hint_text("nome@esempio.it").desired_width(260.0));
+                let e = self.watch_email.trim().to_lowercase();
+                let ok = checks::leaks::valid_email(&e) && !self.config.watch_emails.contains(&e);
+                if ui.add_enabled(ok, egui::Button::new(tr!("watch.add"))).clicked() {
+                    self.config.watch_emails.push(e);
+                    self.config.save();
+                    self.watch_email.clear();
+                }
+            });
+            let mut remove = None;
+            for (i, e) in self.config.watch_emails.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("✉  {e}"));
+                    if ui.small_button("✕").on_hover_text(tr!("watch.remove")).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                self.config.watch_emails.remove(i);
+                self.config.save();
+            }
             if let Some(last) = self.history.iter().rev().find(|e| e.auto) {
                 ui.add_space(4.0);
                 ui.label(tr!("auto.last", date = last.date_local(), score = last.score));
@@ -1699,7 +2106,7 @@ impl BoxSentryApp {
                     (
                         "🌐",
                         "disclaimer.online.title",
-                        &["disclaimer.online.ip", "disclaimer.online.versions", "disclaimer.online.email", "disclaimer.online.phone", "disclaimer.online.password", "disclaimer.online.domain", "disclaimer.online.updates"][..],
+                        &["disclaimer.online.ip", "disclaimer.online.versions", "disclaimer.online.email", "disclaimer.online.phone", "disclaimer.online.password", "disclaimer.online.domain", "disclaimer.online.tools", "disclaimer.online.watch", "disclaimer.online.updates"][..],
                     ),
                     ("🔒", "disclaimer.privacy.title", &["disclaimer.privacy.1", "disclaimer.privacy.2"][..]),
                     ("⚠", "disclaimer.limits.title", &["disclaimer.limits.1", "disclaimer.limits.2", "disclaimer.limits.3"][..]),

@@ -20,6 +20,8 @@ pub fn scan() -> Vec<Finding> {
         cpu_vulnerabilities(),
         ssh(),
         firmware(),
+        sudo_nopasswd(),
+        writable_path(),
     ]
         .into_iter()
         .flatten()
@@ -261,6 +263,56 @@ fn ssh() -> Option<Finding> {
     Some(finding.advice(tr!("linux.ssh.disable")))
 }
 
+/// `sudo` senza password per tutti i comandi: qualsiasi programma avviato dall'utente diventa
+/// amministratore senza chiedere nulla. `sudo -n -l` non chiede la password: se serve, fallisce.
+fn sudo_nopasswd() -> Option<Finding> {
+    if !has("sudo") {
+        return None;
+    }
+    let out = run("sudo", &["-n", "-l"])?;
+    sudo_all_nopasswd(&out).then(|| f(Severity::Warning, tr!("linux.sudo.title")).detail(tr!("linux.sudo.detail")).advice(tr!("linux.sudo.a1")))
+}
+
+/// Una regola "(ALL…) NOPASSWD: ALL" nell'elenco di `sudo -l`.
+pub(crate) fn sudo_all_nopasswd(out: &str) -> bool {
+    out.lines().any(|l| {
+        let l = l.trim();
+        l.contains("NOPASSWD:") && l.split("NOPASSWD:").nth(1).is_some_and(|r| r.trim() == "ALL")
+    })
+}
+
+/// Cartelle del PATH scrivibili da tutti o relative ("." o vuote): un programma malevolo può
+/// mettervi un comando con lo stesso nome di uno di sistema.
+fn writable_path() -> Option<Finding> {
+    let path = std::env::var("PATH").ok()?;
+    let bad = unsafe_path_entries(&path, |d| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(d).map(|m| {
+            let mode = m.permissions().mode();
+            // Scrivibile da tutti e senza "sticky bit" (come /tmp).
+            mode & 0o002 != 0 && mode & 0o1000 == 0
+        }).unwrap_or(false)
+    });
+    Some(if bad.is_empty() {
+        f(Severity::Ok, tr!("linux.path.ok"))
+    } else {
+        f(Severity::Warning, tr!("linux.path.title")).detail(format!("{}\n\n{}", bad.iter().map(|b| format!("• {b}")).collect::<Vec<_>>().join("\n"), tr!("linux.path.detail"))).advice(tr!("linux.path.a1"))
+    })
+}
+
+pub(crate) fn unsafe_path_entries(path: &str, world_writable: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut v = Vec::new();
+    for d in path.split(':') {
+        if d.is_empty() || d == "." || !d.starts_with('/') {
+            v.push(if d.is_empty() { "(vuoto)".to_string() } else { d.to_string() });
+        } else if world_writable(d) {
+            v.push(d.to_string());
+        }
+    }
+    v.dedup();
+    v
+}
+
 /// Aggiornamenti del firmware (BIOS/UEFI, SSD, docking station…) tramite fwupd.
 fn firmware() -> Option<Finding> {
     if !has("fwupdmgr") {
@@ -304,6 +356,14 @@ pub(crate) fn firmware_updates(out: &str) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sudo_e_path() {
+        assert!(super::sudo_all_nopasswd("User marco may run the following commands:\n    (ALL) NOPASSWD: ALL\n"));
+        assert!(!super::sudo_all_nopasswd("    (ALL : ALL) ALL\n    (root) NOPASSWD: /usr/bin/apt update\n"));
+        let bad = super::unsafe_path_entries("/usr/bin::/opt/x:.:/usr/local/bin", |d| d == "/opt/x");
+        assert_eq!(bad, vec!["(vuoto)".to_string(), "/opt/x".to_string(), ".".to_string()]);
+    }
+
     #[test]
     fn firmware() {
         let j = r#"{"Devices":[{"Name":"System Firmware","Version":"1.10","Releases":[{"Version":"1.12"}]}]}"#;
