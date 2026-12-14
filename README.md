@@ -213,7 +213,7 @@ Le versioni per Windows saranno firmate gratuitamente da [SignPath.io](https://a
 
 - Vengono firmati solo i file compilati da GitHub Actions a partire da questo repository, per le release pubblicate.
 - Autore e approvatore delle firme: Marco Giannini ([@marcogiannini](https://github.com/marcogiannini)).
-- Privacy: BoxSentry non trasferisce dati se non quelli descritti nell'avviso «Come funziona la scansione» e in questo README.
+- Privacy: BoxSentry non trasferisce dati se non quelli descritti nell'avviso «Come funziona la scansione» e nell'[informativa sulla privacy](PRIVACY.md).
 
 ## Licenza
 

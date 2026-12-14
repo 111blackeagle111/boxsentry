@@ -213,7 +213,7 @@ The Windows releases will be signed for free by [SignPath.io](https://about.sign
 
 - Only files built by GitHub Actions from this repository, for published releases, are signed.
 - Author and signing approver: Marco Giannini ([@marcogiannini](https://github.com/marcogiannini)).
-- Privacy: BoxSentry transfers no data other than what is described in the «How the scan works» notice and in this README.
+- Privacy: BoxSentry transfers no data other than what is described in the «How the scan works» notice and in the [privacy policy](PRIVACY.md).
 
 ## License
 

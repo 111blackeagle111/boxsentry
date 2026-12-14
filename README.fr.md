@@ -213,7 +213,7 @@ Les versions Windows seront signées gratuitement par [SignPath.io](https://abou
 
 - Seuls les fichiers compilés par GitHub Actions à partir de ce dépôt, pour les versions publiées, sont signés.
 - Auteur et approbateur des signatures : Marco Giannini ([@marcogiannini](https://github.com/marcogiannini)).
-- Confidentialité : BoxSentry ne transfère aucune donnée en dehors de ce qui est décrit dans l'avis «Comment fonctionne l'analyse» et dans ce README.
+- Confidentialité : BoxSentry ne transfère aucune donnée en dehors de ce qui est décrit dans l'avis «Comment fonctionne l'analyse» et dans la [politique de confidentialité](PRIVACY.md).
 
 ## Licence
 

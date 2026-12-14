@@ -213,7 +213,7 @@ Die Windows-Versionen werden kostenlos von [SignPath.io](https://about.signpath.
 
 - Signiert werden nur Dateien, die GitHub Actions aus diesem Repository für veröffentlichte Releases erstellt.
 - Autor und Freigabe der Signaturen: Marco Giannini ([@marcogiannini](https://github.com/marcogiannini)).
-- Datenschutz: BoxSentry überträgt keine Daten außer den im Hinweis «So funktioniert die Prüfung» und in dieser README beschriebenen.
+- Datenschutz: BoxSentry überträgt keine Daten außer den im Hinweis «So funktioniert die Prüfung» und in der [Datenschutzerklärung](PRIVACY.md) beschriebenen.
 
 ## Lizenz
 
