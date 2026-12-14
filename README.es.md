@@ -111,7 +111,7 @@ Desde el terminal (también en un servidor por SSH): `boxsentry --cli` (informe 
 
 ### Actualizaciones, tema y transparencia
 - **Actualizaciones automáticas:** al iniciar, BoxSentry comprueba en GitHub si hay una versión nueva y la instala con el botón «Actualizar ahora», sea cual sea el tipo de instalación (portable, instalador, app de macOS, AppImage, .deb/.rpm). Cada archivo se verifica con su huella SHA-256 publicada; si no coincide, la actualización se rechaza. La comprobación al iniciar se puede desactivar en Ajustes.
-- **Tema claro, oscuro o como el sistema**, con el botón de la esquina inferior izquierda o desde Ajustes.
+- **Tema claro, oscuro o como el sistema**, con el botón de la esquina inferior izquierda o desde Ajustes. El tema predeterminado es el oscuro.
 - **Aviso en el primer inicio** que explica qué se queda en el equipo y qué se envía, y a qué servicios. Se puede volver a leer desde «Acerca de» → «Cómo funciona el análisis».
 
 ## Descarga

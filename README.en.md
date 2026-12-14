@@ -111,7 +111,7 @@ From the terminal (also on a server over SSH): `boxsentry --cli` (text report), 
 
 ### Updates, theme and transparency
 - **Automatic updates:** at startup BoxSentry checks GitHub for a new version and installs it with the «Update now» button, whatever the installation type (portable, installer, macOS app, AppImage, .deb/.rpm). Every file is verified against its published SHA-256 fingerprint; if it doesn't match, the update is refused. The check at startup can be turned off in Settings.
-- **Light, dark or system theme**, from the button in the bottom-left corner or from Settings.
+- **Light, dark or system theme**, from the button in the bottom-left corner or from Settings. Dark is the default.
 - **First-run notice** explaining what stays on the computer and what is sent, and to which services. It can be read again from «About» → «How the scan works».
 
 ## Download

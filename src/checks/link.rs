@@ -27,7 +27,7 @@ const BRANDS: &[(&str, &[&str])] = &[
     ("bancoposta", &["poste.it", "bancoposta.it"]),
     ("postepay", &["poste.it", "postepay.it"]),
     ("paypal", &["paypal.com", "paypal.it", "paypal.me"]),
-    ("amazon", &["amazon.it", "amazon.com", "amazon.de", "amazon.fr", "amazon.es", "amazon.co.uk", "amazonaws.com"]),
+    ("amazon", &["amazon.it", "amazon.com", "amzn.to", "amzn.eu", "a.co", "amazon.de", "amazon.fr", "amazon.es", "amazon.co.uk", "amazonaws.com"]),
     ("intesasanpaolo", &["intesasanpaolo.com", "intesasanpaolo.it"]),
     ("unicredit", &["unicredit.it", "unicredit.eu", "unicreditgroup.eu"]),
     ("fineco", &["finecobank.com", "fineco.it"]),
@@ -40,10 +40,10 @@ const BRANDS: &[(&str, &[&str])] = &[
     ("icloud", &["icloud.com", "apple.com"]),
     ("microsoft", &["microsoft.com", "live.com", "office.com", "microsoftonline.com"]),
     ("outlook", &["outlook.com", "live.com", "microsoft.com", "office.com"]),
-    ("google", &["google.com", "google.it", "goo.gl", "youtube.com"]),
+    ("google", &["google.com", "google.it", "google.de", "google.fr", "google.es", "google.co.uk", "goo.gl", "g.co", "share.google", "youtube.com", "youtu.be"]),
     ("gmail", &["google.com", "gmail.com"]),
     ("netflix", &["netflix.com"]),
-    ("facebook", &["facebook.com", "fb.com", "fb.me"]),
+    ("facebook", &["facebook.com", "fb.com", "fb.me", "fb.watch"]),
     ("instagram", &["instagram.com"]),
     ("whatsapp", &["whatsapp.com", "whatsapp.net", "wa.me"]),
     ("inps", &["inps.it"]),
@@ -60,8 +60,12 @@ const BRANDS: &[(&str, &[&str])] = &[
     ("hype", &["hype.it"]),
 ];
 
-/// Servizi che accorciano i link: non si vede dove portano.
-const SHORTENERS: &[&str] = &["bit.ly", "tinyurl.com", "t.ly", "is.gd", "cutt.ly", "rb.gy", "shorturl.at", "ow.ly", "t.co", "goo.su", "tiny.cc", "s.id", "v.gd", "buff.ly", "rebrand.ly", "bl.ink", "shorte.st", "clck.ru"];
+/// Servizi che accorciano i link: non si vede dove portano. In fondo gli accorciatori ufficiali
+/// delle aziende, che si espandono per vedere la destinazione vera.
+const SHORTENERS: &[&str] = &[
+    "bit.ly", "tinyurl.com", "t.ly", "is.gd", "cutt.ly", "rb.gy", "shorturl.at", "ow.ly", "t.co", "goo.su", "tiny.cc", "s.id", "v.gd", "buff.ly", "rebrand.ly", "bl.ink", "shorte.st", "clck.ru",
+    "share.google", "g.co", "goo.gl", "youtu.be", "amzn.to", "amzn.eu", "a.co", "fb.me", "lnkd.in", "spoti.fi", "bit.do", "qrco.de",
+];
 
 /// Parte registrabile del dominio ("login.poste.it.verifica.xyz" → "verifica.xyz").
 pub(crate) fn registrable(host: &str) -> String {
@@ -102,6 +106,8 @@ pub(crate) struct LocalAnalysis {
     pub http: bool,
     pub shortener: bool,
     pub many_subdomains: bool,
+    /// Sito ufficiale di uno dei marchi conosciuti.
+    pub official: bool,
 }
 
 /// Aggiunge https:// se manca e toglie gli spazi.
@@ -134,6 +140,7 @@ pub(crate) fn analyze(url: &reqwest::Url) -> LocalAnalysis {
         host: host.clone(),
         domain: domain.clone(),
         brand: None,
+        official: false,
     };
     if a.ip_host {
         return a;
@@ -144,7 +151,8 @@ pub(crate) fn analyze(url: &reqwest::Url) -> LocalAnalysis {
     let words: Vec<&str> = host.split(['.', '-']).collect();
     let path = url.path().to_lowercase();
     if BRANDS.iter().any(|(_, domains)| official(domains)) {
-        return a; // è proprio il sito ufficiale
+        a.official = true; // è proprio il sito ufficiale
+        return a;
     }
     for (brand, _) in BRANDS {
         let short = brand.len() <= 4;
@@ -208,12 +216,101 @@ fn registered(domain: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok()
 }
 
-/// Dove porta un link accorciato: si chiede solo al servizio, senza seguire il rimando.
-fn expand(url: &reqwest::Url) -> Option<reqwest::Url> {
-    let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10)).build().ok()?;
-    let resp = client.head(url.as_str()).send().ok()?;
-    let loc = resp.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
-    url.join(loc).ok()
+/// Pagine di uscita che contengono la destinazione in un parametro (es. google.com/url?q=…):
+/// (host, inizio del percorso, parametri).
+fn wrapper_params(host: &str, path: &str) -> &'static [&'static str] {
+    let h = host.trim_start_matches("www.");
+    let google = h.starts_with("google.") && registrable(h).starts_with("google.");
+    match () {
+        _ if google && path.starts_with("/url") => &["q", "url"],
+        _ if matches!(h, "l.facebook.com" | "lm.facebook.com" | "l.messenger.com") && path.starts_with("/l.php") => &["u"],
+        _ if h == "l.instagram.com" => &["u"],
+        _ if h == "youtube.com" && path.starts_with("/redirect") => &["q"],
+        _ if h == "out.reddit.com" => &["url"],
+        _ => &[],
+    }
+}
+
+/// Destinazione nascosta in una pagina di uscita, letta dal link senza contattare nessuno.
+pub(crate) fn unwrap(url: &reqwest::Url) -> Option<reqwest::Url> {
+    let host = url.host_str()?.to_lowercase();
+    let params = wrapper_params(&host, url.path());
+    params.iter().find_map(|p| url.query_pairs().find(|(k, _)| k == p).and_then(|(_, v)| normalize(&v)))
+}
+
+/// Destinazione scritta nella pagina: meta refresh o, nelle pagine piccole fatte apposta,
+/// redirect in JavaScript.
+pub(crate) fn page_redirect(body: &str) -> Option<String> {
+    let low = body.to_ascii_lowercase();
+    let mut found = None;
+    if let Some(i) = low.find("http-equiv=\"refresh\"").or_else(|| low.find("http-equiv='refresh'")).or_else(|| low.find("http-equiv=refresh")) {
+        // cerca "url=" nel tag <meta> che contiene http-equiv
+        let start = low[..i].rfind('<').unwrap_or(0);
+        let end = low[i..].find('>').map(|e| i + e).unwrap_or(low.len());
+        if let Some(u) = low[start..end].find("url=") {
+            let from = start + u + 4;
+            let rest = &body[from..end];
+            let stop = rest.find(['"', '\'', ' ', '>']).unwrap_or(rest.len());
+            found = Some(rest[..stop].to_string());
+        }
+    }
+    if found.is_none() && body.len() < 8000 {
+        for key in ["location.replace(", "location.assign(", "location.href=", "location.href =", "location=", "location ="] {
+            if let Some(i) = low.find(key) {
+                let rest = body[i + key.len()..].trim_start();
+                let Some(q) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else { continue };
+                let rest = &rest[1..];
+                if let Some(e) = rest.find(q) {
+                    let v = &rest[..e];
+                    if v.starts_with("http") {
+                        found = Some(v.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let v = found?;
+    let mut v = v.replace("\\/", "/").replace("&amp;", "&");
+    for (from, to) in [("\\x2f", "/"), ("\\x2F", "/"), ("\\u002f", "/"), ("\\u002F", "/"), ("\\x3d", "="), ("\\x3D", "="), ("\\x26", "&"), ("\\u0026", "&")] {
+        v = v.replace(from, to);
+    }
+    Some(v)
+}
+
+/// Segue i passaggi di un link accorciato fino alla destinazione. Si contattano solo gli
+/// accorciatori e i siti ufficiali delle aziende (es. google.com): il primo sito sconosciuto
+/// è la destinazione e non viene aperto.
+fn expand(start: &reqwest::Url) -> Vec<reqwest::Url> {
+    let mut chain = vec![start.clone()];
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .user_agent(concat!("Mozilla/5.0 (compatible; BoxSentry/", env!("CARGO_PKG_VERSION"), ")"))
+        .build()
+    else {
+        return chain;
+    };
+    for _ in 0..8 {
+        let cur = chain.last().expect("catena non vuota").clone();
+        if let Some(inner) = unwrap(&cur) {
+            chain.push(inner);
+            continue;
+        }
+        let a = analyze(&cur);
+        if !a.shortener && !a.official {
+            break;
+        }
+        let Ok(resp) = client.get(cur.as_str()).send() else { break };
+        let loc = match resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) {
+            Some(l) => Some(l.to_string()),
+            None if resp.status().is_success() => resp.text().ok().and_then(|b| page_redirect(&b)),
+            None => None,
+        };
+        let Some(next) = loc.and_then(|l| cur.join(l.trim()).ok()).filter(|n| n.host_str().is_some() && *n != cur) else { break };
+        chain.push(next);
+    }
+    chain
 }
 
 pub fn check(input: &str) -> Vec<Finding> {
@@ -222,14 +319,21 @@ pub fn check(input: &str) -> Vec<Finding> {
     };
     let mut out = Vec::new();
     let mut a = analyze(&url);
-    if a.shortener {
-        match expand(&url) {
-            Some(dest) => {
-                out.push(f(Severity::Info, tr!("link.short.title")).detail(tr!("link.short.detail", url = dest.as_str())));
-                url = dest;
-                a = analyze(&url);
+    if a.shortener || unwrap(&url).is_some() {
+        let chain = expand(&url);
+        if chain.len() > 1 {
+            let dest = chain.last().expect("catena non vuota").clone();
+            let mut detail = tr!("link.short.detail", url = dest.as_str());
+            if chain.len() > 2 {
+                detail.push_str("\n\n");
+                detail.push_str(&chain[..chain.len() - 1].iter().map(|u| format!("• {u}")).collect::<Vec<_>>().join("\n"));
             }
-            None => out.push(f(Severity::Info, tr!("link.short.unknown")).advice(tr!("link.short.a1"))),
+            out.push(f(Severity::Info, tr!("link.short.title")).detail(detail));
+            url = dest;
+            a = analyze(&url);
+        }
+        if a.shortener {
+            out.push(f(Severity::Info, tr!("link.short.unknown")).advice(tr!("link.short.a1")));
         }
     }
     let shown = format!("{} ({})", a.host, tr!("link.domain", domain = a.domain));
@@ -322,5 +426,22 @@ mod tests {
         assert!(listed("https://evil.example/other", "evil.example", &urls, &doms));
         assert!(listed("https://bad.example/", "bad.example", &urls, &doms));
         assert!(!listed("https://good.example/", "good.example", &urls, &doms));
+    }
+
+    #[test]
+    fn accorciatori_e_pagine_di_uscita() {
+        let g = an("https://share.google/shXwEW57Ya94MOr");
+        assert!(g.shortener && g.official && g.brand.is_none());
+        assert!(an("https://goo.gl/maps/abc").shortener);
+        assert!(an("https://www.google.it/search?q=x").official);
+        assert!(!an("https://google-verifica.com").official);
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        assert_eq!(unwrap(&u("https://www.google.com/url?q=https%3A%2F%2Fevil.example%2Fx&sa=D")).unwrap().host_str(), Some("evil.example"));
+        assert_eq!(unwrap(&u("https://l.facebook.com/l.php?u=https%3A%2F%2Fevil.example%2F&h=AT0")).unwrap().host_str(), Some("evil.example"));
+        assert!(unwrap(&u("https://www.google.com/search?q=ciao")).is_none());
+        assert!(unwrap(&u("https://google-finto.example/url?q=https://x.example")).is_none());
+        assert_eq!(page_redirect(r#"<html><head><meta http-equiv="refresh" content="0; url=https://evil.example/a?b=1&amp;c=2"></head></html>"#).as_deref(), Some("https://evil.example/a?b=1&c=2"));
+        assert_eq!(page_redirect(r#"<script>window.location.replace("https:\/\/evil.example\/p");</script>"#).as_deref(), Some("https://evil.example/p"));
+        assert!(page_redirect("<html>niente</html>").is_none());
     }
 }

@@ -11,9 +11,9 @@ pub const DISCLAIMER_VERSION: u64 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
 }
 
@@ -28,8 +28,8 @@ impl Theme {
     fn parse(s: &str) -> Self {
         match s {
             "light" => Theme::Light,
-            "dark" => Theme::Dark,
-            _ => Theme::System,
+            "system" => Theme::System,
+            _ => Theme::Dark,
         }
     }
 }
@@ -57,7 +57,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { language: None, leakcheck_key: String::new(), disclaimer_accepted: 0, theme: Theme::System, check_updates: true, auto_scan: "off".into(), ignored: vec![], watch_emails: vec![], watch_devices: false }
+        Self { language: None, leakcheck_key: String::new(), disclaimer_accepted: 0, theme: Theme::Dark, check_updates: true, auto_scan: "off".into(), ignored: vec![], watch_emails: vec![], watch_devices: false }
     }
 }
 
@@ -99,7 +99,7 @@ impl Config {
             language: v["language"].as_str().map(String::from),
             leakcheck_key: v["leakcheck_key"].as_str().unwrap_or("").to_string(),
             disclaimer_accepted: v["disclaimer_accepted"].as_u64().unwrap_or(0),
-            theme: Theme::parse(v["theme"].as_str().unwrap_or("system")),
+            theme: Theme::parse(v["theme"].as_str().unwrap_or("dark")),
             check_updates: v["check_updates"].as_bool().unwrap_or(true),
             auto_scan: v["auto_scan"].as_str().unwrap_or("off").to_string(),
             ignored: strings(&v["ignored"]),
