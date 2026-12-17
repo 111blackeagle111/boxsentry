@@ -213,12 +213,24 @@ fn upgradable_alpine() -> Vec<Upgradable> {
 #[cfg(target_os = "linux")]
 fn osv_linux() -> Option<Finding> {
     let rel = std::fs::read_to_string("/etc/os-release").ok()?;
-    let eco = osv_ecosystem(&rel)?;
+    osv_for_release(&rel, osv_for_ecosystem)
+}
+
+#[cfg(target_os = "linux")]
+fn osv_for_release(rel: &str, scan: impl FnOnce(&str) -> Option<Finding>) -> Option<Finding> {
+    match osv_ecosystem(rel) {
+        Some(eco) => scan(&eco),
+        None => Some(f(Severity::Info, tr!("soft.osv.skipped_distro"))),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn osv_for_ecosystem(eco: &str) -> Option<Finding> {
     let pkgs = if eco.starts_with("Alpine") { upgradable_alpine() } else { upgradable_debian() };
     if pkgs.is_empty() {
         return None; // nessun aggiornamento: lo dice già il controllo degli aggiornamenti
     }
-    let fixed = osv_fixed_by_update(&eco, &pkgs)?;
+    let fixed = osv_fixed_by_update(eco, &pkgs)?;
     if fixed.is_empty() {
         return None;
     }
@@ -323,6 +335,30 @@ Mozilla Firefox (x64 it)      Mozilla.Firefox            161.0.1      162.0     
         assert_eq!(osv_ecosystem("ID=debian\nVERSION_ID=\"12\"\n").as_deref(), Some("Debian:12"));
         assert_eq!(osv_ecosystem("ID=alpine\nVERSION_ID=3.20.3\n").as_deref(), Some("Alpine:v3.20"));
         assert_eq!(osv_ecosystem("ID=fedora\nVERSION_ID=44\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn neon_segnala_controllo_non_eseguito_senza_penalita() {
+        let rel = "ID=neon\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"24.04\"\n";
+        let finding = osv_for_release(rel, |_| panic!("OSV must not run for Neon")).unwrap();
+        assert_eq!(finding.category, Category::System);
+        assert_eq!(finding.severity, Severity::Info);
+        assert_eq!(finding.title, tr!("soft.osv.skipped_distro"));
+        assert_eq!(crate::model::score(&[&finding]), 100);
+        assert!(crate::report::html(&[&finding]).contains(&finding.title));
+        assert!(crate::report::text(&[&finding]).contains(&finding.title));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ubuntu_mantiene_il_controllo_osv() {
+        let rel = "ID=ubuntu\nVERSION_ID=\"24.04\"\n";
+        let finding = osv_for_release(rel, |eco| {
+            assert_eq!(eco, "Ubuntu:24.04:LTS");
+            None // nessuna vulnerabilità corretta dagli aggiornamenti disponibili
+        });
+        assert!(finding.is_none());
     }
 
     #[test]

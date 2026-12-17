@@ -31,6 +31,12 @@ soft.a2:
   fr: "Les anciennes versions des lecteurs PDF, logiciels de compression, lecteurs multimédias et applis de visioconférence sont parmi les plus attaquées : gardez-les à jour."
   de: "Alte Versionen von PDF-Readern, Packprogrammen, Mediaplayern und Videokonferenz-Apps werden besonders häufig angegriffen: Halten Sie sie aktuell."
   es: "Las versiones antiguas de lectores PDF, compresores, reproductores y apps de videollamada están entre las más atacadas: mantenlas actualizadas."
+soft.osv.skipped_distro:
+  en: "Package vulnerability check not run: unsupported distribution"
+  it: "Controllo CVE dei pacchetti non eseguito: distribuzione non supportata"
+  fr: "Contrôle des vulnérabilités des paquets non effectué : distribution non prise en charge"
+  de: "Paket-Schwachstellenprüfung nicht ausgeführt: Distribution nicht unterstützt"
+  es: "Comprobación de vulnerabilidades de paquetes no realizada: distribución no compatible"
 soft.osv.title:
   en: "Pending updates fix %{n} known vulnerabilities in %{p} packages"
   it: "Gli aggiornamenti in sospeso correggono %{n} vulnerabilità note in %{p} pacchetti"
